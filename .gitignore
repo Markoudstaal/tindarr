@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+venv/
+.env
+data/tindarr.db
+docker-compose.yml

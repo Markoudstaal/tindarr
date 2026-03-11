@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tindarr</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+
+<button class="sidebar-toggle" id="sidebarToggle" title="Toggle stats">&#x1F4CA;</button>
+<button class="match-panel-toggle" id="matchPanelToggle" title="Toggle match panel">&#x1F517;</button>
+
+<aside class="sidebar" id="sidebar">
+  <div class="sidebar-content">
+    <h2 class="sidebar-title">Stats</h2>
+    <div class="stat-group">
+      <div class="stat-label">Library</div>
+      <div class="stat-row"><span>Movies</span><span class="stat-val" id="statMovies">–</span></div>
+      <div class="stat-row"><span>Series</span><span class="stat-val" id="statSeries">–</span></div>
+    </div>
+    <div class="stat-group">
+      <div class="stat-label">Super liked</div>
+      <div class="stat-big superlike" id="statSuperlikes">0</div>
+    </div>
+    <div class="stat-group">
+      <div class="stat-label">Deleted</div>
+      <div class="stat-row"><span>Movies</span><span class="stat-val del" id="statDelMovies">0</span></div>
+      <div class="stat-row"><span>Series</span><span class="stat-val del" id="statDelSeries">0</span></div>
+    </div>
+    <div class="stat-group">
+      <div class="stat-label">Space cleared</div>
+      <div class="stat-big del" id="statCleared">0 GB</div>
+    </div>
+    <div class="stat-group" id="diskGroup" style="display:none">
+      <div class="stat-label">Disk usage</div>
+      <div id="diskBars"></div>
+    </div>
+    <button class="btn-sidebar-back" id="sidebarBack" disabled>&#x21A9; Go back</button>
+    <button class="btn-sidebar-restart" id="sidebarRestart">&#x1F504; Start over</button>
+  </div>
+</aside>
+
+<main class="main-content">
+
+<header>
+  <h1>Tind<span>arr</span></h1>
+  <div class="counter" id="counter"></div>
+</header>
+
+<div class="stack" id="stack">
+  <div class="message" id="loading">Loading&hellip;</div>
+</div>
+
+<div class="actions">
+  <button class="btn-delete" id="btnDelete" title="Delete (swipe left)">&#x1F5D1;</button>
+  <button class="btn-superlike" id="btnSuperlike" title="Super Like (swipe up)">&#x2B50;</button>
+  <button class="btn-keep"   id="btnKeep"   title="Keep (swipe right)">&#x2764;</button>
+</div>
+
+<div class="toast" id="toast"></div>
+
+</main>
+
+<aside class="match-panel" id="matchPanel">
+  <div class="match-panel-header">
+    <h2 class="match-panel-title" id="matchPanelTitle">Match</h2>
+    <button class="match-panel-close" id="matchPanelClose" title="Close">&times;</button>
+  </div>
+  <div class="match-panel-content">
+    <div class="match-current" id="matchCurrent"></div>
+    <p class="match-panel-sub" id="matchPanelSub"></p>
+    <div class="match-search-box">
+      <input type="text" id="matchSearchInput" placeholder="Search Tautulli…" autocomplete="off" />
+      <button id="matchSearchBtn" title="Search">&#x1F50D;</button>
+    </div>
+    <div class="match-results" id="matchResults">
+      <p class="match-hint">Search results will appear here</p>
+    </div>
+  </div>
+</aside>
+
+<!-- Delete confirmation modal -->
+<div class="modal-overlay" id="modalOverlay">
+  <div class="modal">
+    <div class="modal-icon">&#x1F5D1;</div>
+    <h2 class="modal-title">Delete forever?</h2>
+    <p class="modal-detail" id="modalDetail"></p>
+    <p class="modal-warn">This will remove the entry and <strong>all files from disk</strong>.</p>
+    <div class="modal-actions">
+      <button class="modal-btn modal-cancel" id="modalCancel">Keep it</button>
+      <button class="modal-btn modal-confirm" id="modalConfirm">Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- Deleting spinner overlay -->
+<div class="spinner-overlay" id="spinnerOverlay">
+  <div class="spinner-box">
+    <div class="spinner"></div>
+    <p class="spinner-text">Deleting&hellip;</p>
+  </div>
+</div>
+
+<script>
+(() => {
+  const RADARR_PUBLIC_URL = {{ radarr_public_url | tojson }};
+  const SONARR_PUBLIC_URL = {{ sonarr_public_url | tojson }};
+  const TAUTULLI_PUBLIC_URL = {{ tautulli_public_url | tojson }};
+
+  const stack = document.getElementById("stack");
+  const loading = document.getElementById("loading");
+  const toast = document.getElementById("toast");
+  const btnDelete = document.getElementById("btnDelete");
+  const btnKeep = document.getElementById("btnKeep");
+  const btnSuperlike = document.getElementById("btnSuperlike");
+  const spinnerOverlay = document.getElementById("spinnerOverlay");
+
+  const sidebar = document.getElementById("sidebar");
+  const sidebarToggle = document.getElementById("sidebarToggle");
+  const statMovies = document.getElementById("statMovies");
+  const statSeries = document.getElementById("statSeries");
+  const statDelMovies = document.getElementById("statDelMovies");
+  const statDelSeries = document.getElementById("statDelSeries");
+  const statCleared = document.getElementById("statCleared");
+  const statSuperlikes = document.getElementById("statSuperlikes");
+
+  sidebarToggle.addEventListener("click", () => sidebar.classList.toggle("open"));
+
+  document.getElementById("sidebarRestart").addEventListener("click", restartDeck);
+
+  const matchPanel = document.getElementById("matchPanel");
+  const matchPanelTitle = document.getElementById("matchPanelTitle");
+  const matchPanelSub = document.getElementById("matchPanelSub");
+  const matchCurrent = document.getElementById("matchCurrent");
+  const matchSearchInput = document.getElementById("matchSearchInput");
+  const matchSearchBtn = document.getElementById("matchSearchBtn");
+  const matchResults = document.getElementById("matchResults");
+  const matchPanelClose = document.getElementById("matchPanelClose");
+  const matchPanelToggle = document.getElementById("matchPanelToggle");
+
+  let matchPanelDismissed = false;
+
+  matchPanelClose.addEventListener("click", () => {
+    matchPanel.classList.remove("visible");
+    matchPanelDismissed = true;
+  });
+  matchPanelToggle.addEventListener("click", () => {
+    if (matchPanel.classList.contains("visible")) {
+      matchPanel.classList.remove("visible");
+      matchPanelDismissed = true;
+    } else if (currentIdx < cards.length) {
+      updateMatchPanel(cards[currentIdx]);
+      matchPanel.classList.add("visible");
+      matchPanelDismissed = false;
+    }
+  });
+
+  function showSpinner() { spinnerOverlay.classList.add("visible"); }
+  function hideSpinner() { spinnerOverlay.classList.remove("visible"); }
+
+  let cards = [];      // data array
+  let currentIdx = 0;
+  let cardEls = [];    // rendered DOM elements (top 2)
+  let busy = false;
+  let totalCards = 0;
+  let remainingCards = 0;
+  let actionHistory = [];  // [{action: "keep"|"superlike", idx: number, data: cardObj}]
+  const counter = document.getElementById("counter");
+  const sidebarBack = document.getElementById("sidebarBack");
+
+  function updateCounter() {
+    const left = remainingCards - currentIdx;
+    if (totalCards > 0) {
+      counter.textContent = `${left} of ${totalCards} remaining`;
+    } else {
+      counter.textContent = "";
+    }
+  }
+
+  // ── Toast ──────────────────────────
+  let toastTimer;
+  function showToast(msg) {
+    clearTimeout(toastTimer);
+    toast.textContent = msg;
+    toast.classList.add("show");
+    toastTimer = setTimeout(() => toast.classList.remove("show"), 2500);
+  }
+
+  // ── Fetch cards from backend ───────
+  async function fetchCards() {
+    loading.textContent = "Loading\u2026";
+    loading.style.display = "flex";
+    try {
+      const res = await fetch("/api/cards");
+      if (res.status === 202) {
+        // Cache not ready yet, poll until sync completes
+        loading.textContent = "Syncing library\u2026 this only happens on startup.";
+        setTimeout(fetchCards, 2000);
+        return;
+      }
+      if (!res.ok) throw new Error(res.statusText);
+      const payload = await res.json();
+      cards = payload.cards;
+      totalCards = payload.total;
+      remainingCards = payload.remaining;
+      currentIdx = 0;
+      actionHistory = [];
+      sidebarBack.disabled = true;
+      // Update library counts
+      let mc = 0, sc = 0;
+      cards.forEach(c => c.type === "movie" ? mc++ : sc++);
+      statMovies.textContent = mc;
+      statSeries.textContent = sc;
+      updateCounter();
+      renderStack();
+    } catch (e) {
+      loading.textContent = "Could not load media. Check Radarr/Sonarr connection.";
+    }
+  }
+
+  // ── Fetch deletion stats ────────────
+  async function fetchStats() {
+    try {
+      const res = await fetch("/api/stats");
+      if (!res.ok) return;
+      const s = await res.json();
+      statDelMovies.textContent = s.deletedMovies;
+      statDelSeries.textContent = s.deletedSeries;
+      statCleared.textContent = s.clearedGB > 0 ? s.clearedGB + " GB" : "0 GB";
+      statSuperlikes.textContent = s.superliked;
+      renderDisks(s.disks || []);
+    } catch {}
+  }
+
+  function renderDisks(disks) {
+    const group = document.getElementById("diskGroup");
+    const container = document.getElementById("diskBars");
+    if (!disks.length) { group.style.display = "none"; return; }
+    group.style.display = "";
+    container.innerHTML = "";
+    disks.forEach(d => {
+      const barColor = d.pct > 90 ? "var(--delete)" : d.pct > 75 ? "#ff9800" : "var(--keep)";
+      const row = document.createElement("div");
+      row.className = "disk-entry";
+      const sizeText = d.totalGB > 0
+        ? `<span>${d.usedGB} / ${d.totalGB} GB</span><span>${d.freeGB} GB free</span>`
+        : `<span>${d.freeGB} GB free</span>`;
+      const barHTML = d.totalGB > 0
+        ? `<div class="disk-bar-track"><div class="disk-bar-fill" style="width:${d.pct}%;background:${barColor}"></div></div>`
+        : "";
+      row.innerHTML = `
+        <div class="disk-path">${escapeHTML(d.path)}</div>
+        ${barHTML}
+        <div class="disk-meta">${sizeText}</div>
+      `;
+      container.appendChild(row);
+    });
+  }
+
+  // ── Render top 2 cards ─────────────
+  function renderStack() {
+    // Remove old card elements
+    cardEls.forEach(el => el.remove());
+    cardEls = [];
+    loading.style.display = "none";
+
+    if (currentIdx >= cards.length) {
+      loading.innerHTML = "";
+      const msg = document.createElement("span");
+      msg.textContent = "No more items \u2014 you\u2019re all caught up! \uD83C\uDF89";
+      loading.appendChild(msg);
+      const restartBtn = document.createElement("button");
+      restartBtn.className = "btn-restart";
+      restartBtn.textContent = "Start over";
+      restartBtn.addEventListener("click", restartDeck);
+      loading.appendChild(restartBtn);
+      loading.style.display = "flex";
+      updateMatchPanel(null);
+      updateCounter();
+      return;
+    }
+
+    // Render up to 2 cards (next underneath, current on top)
+    const count = Math.min(2, cards.length - currentIdx);
+    for (let i = count - 1; i >= 0; i--) {
+      const data = cards[currentIdx + i];
+      const el = buildCard(data, i === 0);
+      stack.insertBefore(el, loading);
+      cardEls.unshift(el);
+    }
+    // Slight scale on back card
+    if (cardEls.length > 1) {
+      cardEls[1].style.transform = "scale(.95) translateY(8px)";
+      cardEls[1].style.pointerEvents = "none";
+    }
+    attachSwipe(cardEls[0], cards[currentIdx]);
+    updateMatchPanel(cards[currentIdx]);
+  }
+
+  function buildCard(data, isTop) {
+    const el = document.createElement("div");
+    el.className = "card";
+
+    const sizeLabel = data.sizeGB > 0 ? `${data.sizeGB} GB` : "No files";
+    let metaHTML = `<span>${data.type === "movie" ? "Movie" : "Series"}</span>`;
+    if (data.year) metaHTML += `<span>${data.year}</span>`;
+    metaHTML += `<span>${sizeLabel}</span>`;
+    if (data.type === "series") {
+      metaHTML += `<span>${data.seasons} season${data.seasons !== 1 ? "s" : ""}</span>`;
+      metaHTML += `<span>${data.episodes} eps</span>`;
+    }
+    if (data.rating) metaHTML += `<span>⭐ ${data.rating}</span>`;
+    if (data.playCount > 0) metaHTML += `<span>▶ ${data.playCount} play${data.playCount !== 1 ? "s" : ""}</span>`;
+    if (data.lastWatched) metaHTML += `<span>📅 ${escapeHTML(data.lastWatched)}</span>`;
+    if (data.matched === "not_available") {
+      metaHTML += `<span class="not-available" title="No files on disk yet">⏳ Not available yet</span>`;
+    } else if (data.matched === false) {
+      metaHTML += `<span class="unmatched" title="Could not match this title in Tautulli">⚠ Unmatched</span>`;
+    } else if (data.playCount === 0 && !data.lastWatched) {
+      let unwatchedText = "Never watched";
+      if (data.addedAt) {
+        const added = new Date(data.addedAt);
+        if (!isNaN(added)) {
+          const now = new Date();
+          const diffMs = now - added;
+          const days = Math.floor(diffMs / 86400000);
+          if (days < 1) unwatchedText += " \u2022 added today";
+          else if (days < 30) unwatchedText += ` \u2022 added ${days} day${days !== 1 ? "s" : ""} ago`;
+          else if (days < 365) { const m = Math.floor(days / 30); unwatchedText += ` \u2022 added ${m} month${m !== 1 ? "s" : ""} ago`; }
+          else { const y = Math.floor(days / 365); unwatchedText += ` \u2022 added ${y} year${y !== 1 ? "s" : ""} ago`; }
+        }
+      }
+      metaHTML += `<span class="unwatched">${unwatchedText}</span>`;
+    }
+
+    // Build external links
+    let linksHTML = "";
+    const arrUrl = data.type === "movie" ? RADARR_PUBLIC_URL : SONARR_PUBLIC_URL;
+    const arrLabel = data.type === "movie" ? "Radarr" : "Sonarr";
+    const arrPath = data.type === "movie" ? "movie" : "series";
+    if (arrUrl && data.titleSlug) {
+      linksHTML += `<a class="card-link" href="${escapeAttr(arrUrl)}/${arrPath}/${escapeAttr(data.titleSlug)}" target="_blank" rel="noopener" title="Open in ${arrLabel}">${arrLabel}</a>`;
+    }
+    if (TAUTULLI_PUBLIC_URL && data.ratingKey) {
+      linksHTML += `<a class="card-link" href="${escapeAttr(TAUTULLI_PUBLIC_URL)}/info?source=history&rating_key=${escapeAttr(data.ratingKey)}" target="_blank" rel="noopener" title="Open in Tautulli">Tautulli</a>`;
+    }
+
+    el.innerHTML = `
+      <img class="poster" src="${escapeAttr(data.poster)}"
+           onerror="this.style.display='none'" alt="" />
+      <div class="info">
+        <div class="title">${escapeHTML(data.title)}</div>
+        <div class="meta">${metaHTML}</div>
+        ${linksHTML ? `<div class="card-links">${linksHTML}</div>` : ""}
+        <div class="overview">${escapeHTML(data.overview)}</div>
+      </div>
+      <div class="stamp keep">Keep</div>
+      <div class="stamp delete">Delete</div>
+      <div class="stamp superlike">&#x2B50;</div>
+    `;
+    return el;
+  }
+
+  function escapeHTML(s) {
+    const d = document.createElement("div");
+    d.textContent = s || "";
+    return d.innerHTML;
+  }
+  function escapeAttr(s) {
+    return (s || "").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  // ── Swipe logic ────────────────────
+  function attachSwipe(el, data) {
+    let startX = 0, startY = 0, currentX = 0, currentY = 0, dragging = false;
+
+    function onStart(e) {
+      if (busy) return;
+      dragging = true;
+      el.classList.add("dragging");
+      startX = e.type.startsWith("touch") ? e.touches[0].clientX : e.clientX;
+      startY = e.type.startsWith("touch") ? e.touches[0].clientY : e.clientY;
+    }
+    function onMove(e) {
+      if (!dragging) return;
+      const x = e.type.startsWith("touch") ? e.touches[0].clientX : e.clientX;
+      const y = e.type.startsWith("touch") ? e.touches[0].clientY : e.clientY;
+      currentX = x - startX;
+      currentY = y - startY;
+
+      const absX = Math.abs(currentX);
+      const absY = Math.abs(currentY);
+      const superlikeStamp = el.querySelector(".stamp.superlike");
+
+      if (currentY < -30 && absY > absX) {
+        // Vertical drag up
+        el.style.transform = `translateY(${currentY}px)`;
+        el.querySelector(".stamp.keep").style.opacity = 0;
+        el.querySelector(".stamp.delete").style.opacity = 0;
+        superlikeStamp.style.opacity = Math.min(-currentY / 100, 1);
+      } else {
+        // Horizontal drag
+        const rotate = currentX * 0.08;
+        el.style.transform = `translateX(${currentX}px) rotate(${rotate}deg)`;
+        superlikeStamp.style.opacity = 0;
+        el.querySelector(".stamp.keep").style.opacity = Math.min(currentX / 100, 1);
+        el.querySelector(".stamp.delete").style.opacity = Math.min(-currentX / 100, 1);
+      }
+    }
+    function onEnd() {
+      if (!dragging) return;
+      dragging = false;
+      el.classList.remove("dragging");
+
+      const absX = Math.abs(currentX);
+      const absY = Math.abs(currentY);
+
+      if (currentY < -100 && absY > absX) {
+        dismiss("up", el, data);
+      } else if (currentX > 100) {
+        dismiss("right", el, data);
+      } else if (currentX < -100) {
+        dismiss("left", el, data);
+      } else {
+        // snap back
+        el.style.transform = "";
+        el.querySelector(".stamp.keep").style.opacity = 0;
+        el.querySelector(".stamp.delete").style.opacity = 0;
+        el.querySelector(".stamp.superlike").style.opacity = 0;
+      }
+      currentX = 0;
+      currentY = 0;
+    }
+
+    el.addEventListener("mousedown", onStart);
+    el.addEventListener("touchstart", onStart, { passive: true });
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("touchmove", onMove, { passive: true });
+    window.addEventListener("mouseup", onEnd);
+    window.addEventListener("touchend", onEnd);
+
+    // store cleanup
+    el._cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("touchmove", onMove);
+      window.removeEventListener("mouseup", onEnd);
+      window.removeEventListener("touchend", onEnd);
+    };
+  }
+
+  async function dismiss(direction, el, data) {
+    if (busy) return;
+    busy = true;
+    el._cleanup && el._cleanup();
+
+    if (direction === "left") {
+      const confirmed = await showDeleteModal(data.title, data.sizeGB);
+      if (!confirmed) {
+        el.style.transform = "";
+        el.querySelector(".stamp.keep").style.opacity = 0;
+        el.querySelector(".stamp.delete").style.opacity = 0;
+        el.querySelector(".stamp.superlike").style.opacity = 0;
+        attachSwipe(el, data);
+        busy = false;
+        return;
+      }
+    }
+
+    el.classList.add(direction === "up" ? "gone-up" : direction === "left" ? "gone-left" : "gone-right");
+
+    if (direction === "up") {
+      try {
+        const res = await fetch("/api/superlike", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: data.type, id: data.id, title: data.title }),
+        });
+        if (!res.ok) throw new Error("Super like failed");
+        actionHistory.push({ action: "superlike", idx: currentIdx, data });
+        sidebarBack.disabled = false;
+        showToast(`\u2B50 Super Liked: ${data.title}`);
+        fetchStats();
+      } catch {
+        showToast(`Error super-liking ${data.title}`);
+      }
+    } else if (direction === "left") {
+      showSpinner();
+      try {
+        const res = await fetch(`/api/delete/${encodeURIComponent(data.type)}/${data.id}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: data.title, sizeGB: data.sizeGB }),
+        });
+        if (!res.ok) throw new Error("Delete failed");
+        actionHistory = [];  // can't undo past a delete
+        sidebarBack.disabled = true;
+        showToast(`Deleted: ${data.title}`);
+        fetchStats();
+      } catch {
+        showToast(`Error deleting ${data.title}`);
+      }
+      hideSpinner();
+    } else {
+      // Swipe right → save as kept on server
+      try {
+        await fetch("/api/keep", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: data.type, id: data.id, title: data.title }),
+        });
+        actionHistory.push({ action: "keep", idx: currentIdx, data });
+        sidebarBack.disabled = false;
+      } catch {}
+      showToast(`Kept: ${data.title}`);
+    }
+
+    setTimeout(() => {
+      currentIdx++;
+      updateCounter();
+      renderStack();
+      busy = false;
+    }, 350);
+  }
+
+  // ── Delete confirmation modal ─────
+  const modalOverlay = document.getElementById("modalOverlay");
+  const modalDetail = document.getElementById("modalDetail");
+  const modalCancel = document.getElementById("modalCancel");
+  const modalConfirm = document.getElementById("modalConfirm");
+
+  function showDeleteModal(title, sizeGB) {
+    const sizeText = sizeGB > 0 ? ` (${sizeGB} GB)` : "";
+    modalDetail.textContent = `"${title}"${sizeText}`;
+    modalOverlay.classList.add("visible");
+    return new Promise((resolve) => {
+      function cleanup() {
+        modalOverlay.classList.remove("visible");
+        modalCancel.removeEventListener("click", onCancel);
+        modalConfirm.removeEventListener("click", onConfirm);
+        modalOverlay.removeEventListener("click", onBackdrop);
+      }
+      function onCancel() { cleanup(); resolve(false); }
+      function onConfirm() { cleanup(); resolve(true); }
+      function onBackdrop(e) { if (e.target === modalOverlay) { cleanup(); resolve(false); } }
+      modalCancel.addEventListener("click", onCancel);
+      modalConfirm.addEventListener("click", onConfirm);
+      modalOverlay.addEventListener("click", onBackdrop);
+    });
+  }
+
+  // ── Button controls ────────────────
+  btnDelete.addEventListener("click", () => {
+    if (busy || currentIdx >= cards.length) return;
+    const el = cardEls[0];
+    const data = cards[currentIdx];
+    el.querySelector(".stamp.delete").style.opacity = 1;
+    dismiss("left", el, data);
+  });
+  btnKeep.addEventListener("click", () => {
+    if (busy || currentIdx >= cards.length) return;
+    const el = cardEls[0];
+    const data = cards[currentIdx];
+    el.querySelector(".stamp.keep").style.opacity = 1;
+    dismiss("right", el, data);
+  });
+  btnSuperlike.addEventListener("click", () => {
+    if (busy || currentIdx >= cards.length) return;
+    const el = cardEls[0];
+    const data = cards[currentIdx];
+    el.querySelector(".stamp.superlike").style.opacity = 1;
+    dismiss("up", el, data);
+  });
+
+  // ── Keyboard shortcuts ─────────────
+  document.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT") return;
+    if (e.key === "ArrowLeft")  btnDelete.click();
+    if (e.key === "ArrowRight") btnKeep.click();
+    if (e.key === "ArrowUp")   { e.preventDefault(); btnSuperlike.click(); }
+    if (e.key === "ArrowDown") { e.preventDefault(); goBack(); }
+  });
+
+  // ── Go back ────────────────────────
+  async function goBack() {
+    if (busy || actionHistory.length === 0) return;
+    busy = true;
+    const prev = actionHistory.pop();
+    sidebarBack.disabled = actionHistory.length === 0;
+    try {
+      const res = await fetch("/api/undo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: prev.data.type, id: prev.data.id, action: prev.action }),
+      });
+      if (!res.ok) throw new Error();
+      currentIdx = prev.idx;
+      updateCounter();
+      renderStack();
+      const label = prev.action === "superlike" ? "super like" : "keep";
+      showToast(`Undid ${label}: ${prev.data.title}`);
+      if (prev.action === "superlike") fetchStats();
+    } catch {
+      showToast("Failed to undo");
+    }
+    busy = false;
+  }
+  sidebarBack.addEventListener("click", goBack);
+
+  // ── Match panel ────────────────────
+  function updateMatchPanel(data) {
+    matchPanelDismissed = false;
+    if (!data) {
+      matchPanel.classList.remove("visible");
+      matchPanelToggle.classList.remove("has-unmatched");
+      matchPanelTitle.innerHTML = "Match";
+      matchCurrent.innerHTML = "";
+      matchPanelSub.textContent = "";
+      matchSearchInput.value = "";
+      matchResults.innerHTML = "";
+      return;
+    }
+
+    // Show unmatched warning badge
+    if (data.matched === false) {
+      matchPanelToggle.classList.add("has-unmatched");
+    } else {
+      matchPanelToggle.classList.remove("has-unmatched");
+    }
+
+    // Build match info area
+    if (data.matched === "not_available") {
+      matchPanelTitle.innerHTML = "&#x23F3; Not Available";
+      matchCurrent.innerHTML = `<p class="match-current-info">This title has no files on disk yet.</p>`;
+      matchPanelSub.textContent = "";
+      matchSearchInput.value = data.title;
+      matchResults.innerHTML = "";
+      // Don't auto-open for not-available
+      return;
+    }
+
+    if (data.matched === false) {
+      matchPanelTitle.innerHTML = "&#x26A0; Unmatched";
+      matchCurrent.innerHTML = "";
+      matchPanelSub.textContent = `"${data.title}" not found in Tautulli`;
+      matchSearchInput.value = data.title;
+      matchResults.innerHTML = '<p class="match-hint">Searching…</p>';
+      if (!matchPanelDismissed) matchPanel.classList.add("visible");
+      doMatchSearch(data.title);
+      return;
+    }
+
+    // Matched (auto or manual)
+    const typeLabel = data.matchType === "manual" ? "Manual match" : "Auto match";
+    const tTitle = data.tautulliTitle || data.title;
+    const playStr = data.playCount > 0 ? `▶ ${data.playCount} play${data.playCount !== 1 ? "s" : ""}` : "Unwatched";
+    const lastStr = data.lastWatched ? ` · 📅 ${escapeHTML(data.lastWatched)}` : "";
+    let tautLink = "";
+    if (TAUTULLI_PUBLIC_URL && data.ratingKey) {
+      tautLink = ` <a class="match-current-link" href="${escapeAttr(TAUTULLI_PUBLIC_URL)}/info?source=history&rating_key=${escapeAttr(data.ratingKey)}" target="_blank" rel="noopener">View in Tautulli ↗</a>`;
+    }
+    matchPanelTitle.innerHTML = "&#x1F517; Matched";
+    matchCurrent.innerHTML = `
+      <div class="match-current-card">
+        <div class="match-current-type">${escapeHTML(typeLabel)}</div>
+        <div class="match-current-title">${escapeHTML(tTitle)}</div>
+        <div class="match-current-stats">${escapeHTML(playStr)}${lastStr}</div>
+        ${tautLink}
+        <button class="match-unmatch-btn" id="unmatchBtn">Unmatch &amp; search again</button>
+      </div>`;
+    document.getElementById("unmatchBtn").addEventListener("click", () => unmatchCurrent());
+    matchPanelSub.textContent = "Search below to change the match:";
+    matchSearchInput.value = data.title;
+    matchResults.innerHTML = '<p class="match-hint">Search results will appear here</p>';
+  }
+
+  async function unmatchCurrent() {
+    if (currentIdx >= cards.length) return;
+    const data = cards[currentIdx];
+    try {
+      const res = await fetch("/api/match/unmatch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: data.type, id: data.id }),
+      });
+      if (!res.ok) throw new Error();
+      data.matched = false;
+      data.matchType = "";
+      data.tautulliTitle = "";
+      data.playCount = 0;
+      data.lastWatched = "";
+      data.ratingKey = "";
+      showToast(`Unmatched "${data.title}"`);
+      // Rebuild card and panel
+      const old = cardEls[0];
+      const newEl = buildCard(data, true);
+      old.replaceWith(newEl);
+      cardEls[0] = newEl;
+      attachSwipe(newEl, data);
+      updateMatchPanel(data);
+    } catch {
+      showToast("Failed to unmatch");
+    }
+  }
+
+  async function doMatchSearch(q) {
+    matchResults.innerHTML = '<p class="match-hint">Searching…</p>';
+    try {
+      const res = await fetch(`/api/match/search?q=${encodeURIComponent(q)}`);
+      if (!res.ok) throw new Error();
+      const items = await res.json();
+      if (items.length === 0) {
+        matchResults.innerHTML = '<p class="match-hint">No matches found</p>';
+        return;
+      }
+      matchResults.innerHTML = "";
+      items.forEach(item => {
+        const row = document.createElement("button");
+        row.className = "match-result-row";
+        const yearStr = item.year ? ` (${item.year})` : "";
+        const playStr = item.playCount > 0 ? `▶ ${item.playCount}` : "Unwatched";
+        row.innerHTML = `<span class="match-result-title">${escapeHTML(item.title)}${escapeHTML(yearStr)}</span><span class="match-result-meta">${escapeHTML(playStr)}</span>`;
+        row.addEventListener("click", () => saveMatch(item.title, item.ratingKey || ""));
+        matchResults.appendChild(row);
+      });
+    } catch {
+      matchResults.innerHTML = '<p class="match-hint">Search failed</p>';
+    }
+  }
+
+  async function saveMatch(tautulliTitle, ratingKey) {
+    if (currentIdx >= cards.length) return;
+    const data = cards[currentIdx];
+    matchResults.innerHTML = '<p class="match-hint">Matching\u2026</p>';
+    try {
+      const res = await fetch("/api/match/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: data.type, id: data.id, tautulliTitle, ratingKey }),
+      });
+      if (!res.ok) throw new Error();
+      const result = await res.json();
+      data.matched = true;
+      data.matchType = "manual";
+      data.tautulliTitle = tautulliTitle;
+      data.playCount = result.playCount || 0;
+      data.lastWatched = result.lastWatched || "";
+      data.ratingKey = result.ratingKey || "";
+      showToast(`Matched "${data.title}" → "${tautulliTitle}"`);
+      // Rebuild the top card visually with updated stats
+      const old = cardEls[0];
+      const newEl = buildCard(data, true);
+      old.replaceWith(newEl);
+      cardEls[0] = newEl;
+      attachSwipe(newEl, data);
+      updateMatchPanel(data);
+    } catch {
+      showToast("Failed to save match");
+    }
+  }
+
+  matchSearchBtn.addEventListener("click", () => {
+    const q = matchSearchInput.value.trim();
+    if (q) doMatchSearch(q);
+  });
+  matchSearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const q = matchSearchInput.value.trim();
+      if (q) doMatchSearch(q);
+    }
+  });
+
+  // ── Restart deck ──────────────────
+  async function restartDeck() {
+    try {
+      const res = await fetch("/api/restart", { method: "POST" });
+      if (!res.ok) throw new Error();
+      showToast("Deck restarted!");
+      fetchCards();
+    } catch {
+      showToast("Failed to restart deck");
+    }
+  }
+
+  // ── Boot ───────────────────────────
+  fetchCards();
+  fetchStats();
+})();
+</script>
+</body>
+</html>

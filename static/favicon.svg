@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="flame" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#ff6a00"/>
+      <stop offset="50%" stop-color="#f44336"/>
+      <stop offset="100%" stop-color="#e91e63"/>
+    </linearGradient>
+  </defs>
+  <!-- Flame / heart shape -->
+  <path d="M32 58C16 46 6 36 6 24c0-8 5-14 12-14 4 0 8 2 10 5l4 5 4-5c2-3 6-5 10-5 7 0 12 6 12 14 0 12-10 22-26 34z" fill="url(#flame)"/>
+  <!-- Film strip perforations -->
+  <rect x="18" y="26" width="4" height="4" rx="1" fill="#000" opacity=".25"/>
+  <rect x="26" y="26" width="4" height="4" rx="1" fill="#000" opacity=".25"/>
+  <rect x="34" y="26" width="4" height="4" rx="1" fill="#000" opacity=".25"/>
+  <rect x="42" y="26" width="4" height="4" rx="1" fill="#000" opacity=".25"/>
+  <rect x="22" y="34" width="4" height="4" rx="1" fill="#000" opacity=".18"/>
+  <rect x="30" y="34" width="4" height="4" rx="1" fill="#000" opacity=".18"/>
+  <rect x="38" y="34" width="4" height="4" rx="1" fill="#000" opacity=".18"/>
+</svg>
