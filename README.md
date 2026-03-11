@@ -9,66 +9,54 @@ Integrates with **Tautulli** to show watch history, play counts, and match media
 
 ## Setup
 
-1. **Install dependencies**
+### Configure API keys
 
-   ```bash
-   pip install -r requirements.txt
-   ```
+Copy `.env.example` to `.env` and fill in your values:
 
-2. **Configure API keys**
+```bash
+cp .env.example .env
+# edit .env with your Radarr/Sonarr/Tautulli URLs and API keys
+```
 
-   Copy `.env.example` to `.env` and fill in your values, then export them:
+Or set environment variables directly:
 
-   ```bash
-   cp .env.example .env
-   # edit .env with your Radarr/Sonarr/Tautulli URLs and API keys
-   export $(cat .env | xargs)
-   ```
+```bash
+export RADARR_URL=http://localhost:7878
+export RADARR_API_KEY=your_key
+export SONARR_URL=http://localhost:8989
+export SONARR_API_KEY=your_key
+export TAUTULLI_URL=http://localhost:8181
+export TAUTULLI_API_KEY=your_key
+```
 
-   Or set environment variables directly:
+Optional public URLs for external links on cards:
 
-   ```bash
-   export RADARR_URL=http://localhost:7878
-   export RADARR_API_KEY=your_key
-   export SONARR_URL=http://localhost:8989
-   export SONARR_API_KEY=your_key
-   export TAUTULLI_URL=http://localhost:8181
-   export TAUTULLI_API_KEY=your_key
-   ```
+```bash
+export RADARR_PUBLIC_URL=https://radarr.example.com
+export SONARR_PUBLIC_URL=https://sonarr.example.com
+export TAUTULLI_PUBLIC_URL=https://tautulli.example.com
+```
 
-   Optional public URLs for external links on cards:
+### Option A: Docker Compose (recommended)
 
-   ```bash
-   export RADARR_PUBLIC_URL=https://radarr.example.com
-   export SONARR_PUBLIC_URL=https://sonarr.example.com
-   export TAUTULLI_PUBLIC_URL=https://tautulli.example.com
-   ```
+Copy the example Compose file and adjust it to your needs:
 
-3. **Run**
+```bash
+cp docker-compose.example.yml docker-compose.yml
+docker compose up -d --build
+```
 
-   **Option A: Python directly**
+This builds the image from the included `Dockerfile` (which runs the app with Gunicorn) and starts the container in the background. The `docker-compose.yml` automatically passes your `.env` variables to the container and persists data via a `./data` volume.
 
-   ```bash
-   python app.py
-   ```
+### Option B: Run directly with Python
 
-   **Option B: Docker Compose**
+```bash
+pip install -r requirements.txt
+export $(cat .env | xargs)
+python app.py
+```
 
-   Copy the example Compose file and adjust it to your needs:
-
-   ```bash
-   cp docker-compose.example.yml docker-compose.yml
-   ```
-
-   Make sure your `.env` file is in place, then:
-
-   ```bash
-   docker compose up -d --build
-   ```
-
-   This builds the image from the included `Dockerfile` (which runs the app with Gunicorn) and starts the container in the background. The `docker-compose.yml` automatically passes your `.env` variables to the container and persists data via a `./data` volume.
-
-   Open **http://localhost:5000** in your browser.
+Open **http://localhost:5000** in your browser.
 
 ## Controls
 
