@@ -54,6 +54,12 @@ Integrates with **Tautulli** to show watch history, play counts, and match media
 
    **Option B: Docker Compose**
 
+   Copy the example Compose file and adjust it to your needs:
+
+   ```bash
+   cp docker-compose.example.yml docker-compose.yml
+   ```
+
    Make sure your `.env` file is in place, then:
 
    ```bash
