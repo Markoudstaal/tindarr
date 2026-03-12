@@ -787,6 +787,20 @@ def api_superlike():
     return jsonify({"ok": True})
 
 
+@app.route("/api/superlikes")
+def api_superlikes_list():
+    """Return all super-liked items."""
+    conn = _get_db()
+    rows = conn.execute(
+        "SELECT media_type, media_id, title, created_at FROM superliked ORDER BY created_at DESC"
+    ).fetchall()
+    conn.close()
+    return jsonify([
+        {"type": r[0], "id": r[1], "title": r[2], "createdAt": r[3]}
+        for r in rows
+    ])
+
+
 @app.route("/api/delete/<media_type>/<int:media_id>", methods=["DELETE"])
 def api_delete(media_type, media_id):
     """Delete a movie or series (including files on disk)."""

@@ -22,7 +22,10 @@
     </div>
     <div class="stat-group">
       <div class="stat-label">Super liked</div>
-      <div class="stat-big superlike" id="statSuperlikes">0</div>
+      <div class="superlike-row">
+        <div class="stat-big superlike" id="statSuperlikes">0</div>
+        <button class="btn-view-superlikes" id="btnViewSuperlikes" title="View super likes">&#x1F441;</button>
+      </div>
     </div>
     <div class="stat-group">
       <div class="stat-label">Deleted</div>
@@ -81,6 +84,19 @@
   </div>
 </aside>
 
+<!-- Super likes modal -->
+<div class="modal-overlay" id="superlikesOverlay">
+  <div class="modal superlikes-modal">
+    <div class="superlikes-modal-header">
+      <h2 class="superlikes-modal-title">&#x2B50; Super Likes</h2>
+      <button class="superlikes-modal-close" id="superlikesClose">&times;</button>
+    </div>
+    <div class="superlikes-list" id="superlikesList">
+      <p class="superlikes-empty">Loading&hellip;</p>
+    </div>
+  </div>
+</div>
+
 <!-- Delete confirmation modal -->
 <div class="modal-overlay" id="modalOverlay">
   <div class="modal">
@@ -129,6 +145,11 @@
   sidebarToggle.addEventListener("click", () => sidebar.classList.toggle("open"));
 
   document.getElementById("sidebarRestart").addEventListener("click", restartDeck);
+  document.getElementById("btnViewSuperlikes").addEventListener("click", openSuperlikesModal);
+  document.getElementById("superlikesClose").addEventListener("click", closeSuperlikesModal);
+  document.getElementById("superlikesOverlay").addEventListener("click", (e) => {
+    if (e.target === document.getElementById("superlikesOverlay")) closeSuperlikesModal();
+  });
 
   const matchPanel = document.getElementById("matchPanel");
   const matchPanelTitle = document.getElementById("matchPanelTitle");
@@ -771,6 +792,61 @@
       if (q) doMatchSearch(q);
     }
   });
+
+  // ── Super likes modal ─────────────
+  async function openSuperlikesModal() {
+    const overlay = document.getElementById("superlikesOverlay");
+    const list = document.getElementById("superlikesList");
+    list.innerHTML = '<p class="superlikes-empty">Loading\u2026</p>';
+    overlay.classList.add("visible");
+    try {
+      const res = await fetch("/api/superlikes");
+      if (!res.ok) throw new Error();
+      const items = await res.json();
+      if (items.length === 0) {
+        list.innerHTML = '<p class="superlikes-empty">No super likes yet</p>';
+        return;
+      }
+      list.innerHTML = "";
+      items.forEach(item => {
+        const row = document.createElement("div");
+        row.className = "superlikes-item";
+        const typeLabel = item.type === "movie" ? "Movie" : "Series";
+        row.innerHTML = `
+          <div class="superlikes-item-info">
+            <span class="superlikes-item-title">${escapeHTML(item.title)}</span>
+            <span class="superlikes-item-meta">${escapeHTML(typeLabel)}</span>
+          </div>
+          <button class="superlikes-item-remove" title="Remove super like">&#x2716;</button>
+        `;
+        row.querySelector(".superlikes-item-remove").addEventListener("click", async () => {
+          try {
+            const r = await fetch("/api/undo", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ type: item.type, id: item.id, action: "superlike" }),
+            });
+            if (!r.ok) throw new Error();
+            row.remove();
+            fetchStats();
+            if (!list.children.length) {
+              list.innerHTML = '<p class="superlikes-empty">No super likes yet</p>';
+            }
+            showToast(`Removed super like: ${item.title}`);
+          } catch {
+            showToast("Failed to remove super like");
+          }
+        });
+        list.appendChild(row);
+      });
+    } catch {
+      list.innerHTML = '<p class="superlikes-empty">Failed to load super likes</p>';
+    }
+  }
+
+  function closeSuperlikesModal() {
+    document.getElementById("superlikesOverlay").classList.remove("visible");
+  }
 
   // ── Restart deck ──────────────────
   async function restartDeck() {
