@@ -4,6 +4,7 @@ A Tinder-like interface for cleaning up your Radarr & Sonarr libraries.
 Swipe through your movies and series — **keep**, **super like**, or **delete** them with their files.
 
 Integrates with **Tautulli** to show watch history, play counts, and match media between your \*arr apps and Plex.
+Optionally integrates with **Maintainerr** to flag items that are already queued for deletion.
 
 > ⚠️ **This project was fully vibecoded. Use at your own risk. Deletion is permanent and irreversible.**
 
@@ -35,6 +36,14 @@ Optional public URLs for external links on cards:
 export RADARR_PUBLIC_URL=https://radarr.example.com
 export SONARR_PUBLIC_URL=https://sonarr.example.com
 export TAUTULLI_PUBLIC_URL=https://tautulli.example.com
+```
+
+Optional Maintainerr integration (no API key needed). Cards in an active Maintainerr
+collection get a "🗑 Leaving in N days" badge:
+
+```bash
+export MAINTAINERR_URL=http://localhost:6246
+export MAINTAINERR_PUBLIC_URL=https://maintainerr.example.com
 ```
 
 ### Option A: Docker Compose (recommended)
@@ -71,7 +80,7 @@ Open **http://localhost:5000** in your browser.
 
 - Fetches all movies from Radarr and all series from Sonarr
 - Shuffles them into a random deck of cards
-- Each card shows the title, year, poster, size, rating, and Tautulli watch stats
+- Each card shows the title, year, poster, size, rating, Tautulli watch stats, and (if configured) when Maintainerr will delete it
 - **Swipe right (Keep)**: marks the item as "kept" and moves to the next card
 - **Swipe up (Super Like)**: permanently removes the item from the deck so it never appears again
 - **Swipe left (Delete)**: after a confirmation prompt, sends a DELETE request to Radarr/Sonarr which removes the entry **and deletes files from disk**

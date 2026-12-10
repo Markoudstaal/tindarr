@@ -6,13 +6,15 @@ import logging
 import threading
 import time
 import unicodedata
+from datetime import timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 import requests
 from datetime import datetime
 from flask import Flask, jsonify, render_template, request
 from config import (RADARR_URL, RADARR_API_KEY, SONARR_URL, SONARR_API_KEY,
                     TAUTULLI_URL, TAUTULLI_API_KEY,
-                    RADARR_PUBLIC_URL, SONARR_PUBLIC_URL, TAUTULLI_PUBLIC_URL)
+                    RADARR_PUBLIC_URL, SONARR_PUBLIC_URL, TAUTULLI_PUBLIC_URL,
+                    MAINTAINERR_URL, MAINTAINERR_PUBLIC_URL)
 
 app = Flask(__name__)
 
@@ -176,12 +178,17 @@ _guid_cache_lock = threading.Lock()
 
 def _tautulli(cmd, timeout=30, **params):
     """Call the Tautulli API and return its `data` payload (raises on failure)."""
-    resp = requests.get(
-        f"{TAUTULLI_URL}/api/v2",
-        params={"apikey": TAUTULLI_API_KEY, "cmd": cmd, **params},
-        timeout=timeout,
-    )
-    resp.raise_for_status()
+    # Errors are re-raised without the request URL, which contains the API key.
+    try:
+        resp = requests.get(
+            f"{TAUTULLI_URL}/api/v2",
+            params={"apikey": TAUTULLI_API_KEY, "cmd": cmd, **params},
+            timeout=timeout,
+        )
+    except requests.RequestException as e:
+        raise RuntimeError(f"Tautulli {cmd}: {type(e).__name__}") from None
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Tautulli {cmd}: HTTP {resp.status_code}")
     body = resp.json().get("response", {})
     if body.get("result") != "success":
         raise RuntimeError(f"Tautulli {cmd} failed: {body.get('message')}")
@@ -494,6 +501,102 @@ def _fetch_stats_by_rating_key(rating_key):
     return {}
 
 
+# ── Maintainerr helpers ─────────────────────────────────────
+
+# Maintainerr collection type -> our card type
+_MAINTAINERR_KINDS = {"movie": "movie", "show": "series", "season": "series", "episode": "series"}
+
+
+def _parse_iso(value):
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        return None
+
+
+def maintainerr_build_index():
+    """Load every item in an active Maintainerr collection.
+
+    Returns {"by_rating_key": {rk: [entry]}, "by_id": {(kind, id_type, id): [entry]}}
+    where entry = {"collection", "collectionId", "scope", "deleteDate"}.
+    """
+    index = {"by_rating_key": {}, "by_id": {}}
+    if not MAINTAINERR_URL:
+        return index
+    try:
+        resp = requests.get(f"{MAINTAINERR_URL}/api/collections", timeout=15)
+        resp.raise_for_status()
+        collections = resp.json()
+    except Exception as e:
+        log.warning("Maintainerr: could not list collections: %s", e)
+        return index
+
+    total = 0
+    for col in collections:
+        kind = _MAINTAINERR_KINDS.get(col.get("type"))
+        if not kind or not col.get("isActive"):
+            continue
+        try:
+            resp = requests.get(
+                f"{MAINTAINERR_URL}/api/collections/media",
+                params={"collectionId": col["id"]}, timeout=30,
+            )
+            resp.raise_for_status()
+            media = resp.json()
+        except Exception as e:
+            log.warning("Maintainerr: collection %s failed: %s", col.get("title"), e)
+            continue
+
+        delete_after = col.get("deleteAfterDays")
+        for m in media:
+            added = _parse_iso(m.get("addDate"))
+            delete_date = added + timedelta(days=int(delete_after)) if added and delete_after is not None else None
+            entry = {
+                "collection": col.get("title", ""),
+                "collectionId": col["id"],
+                # season/episode collections only affect part of a series
+                "scope": col.get("type"),
+                "deleteDate": delete_date.isoformat() if delete_date else "",
+            }
+            total += 1
+            rk = str(m.get("mediaServerId") or "")
+            if rk:
+                index["by_rating_key"].setdefault(rk, []).append(entry)
+            # Maintainerr fills tvdbId for movies too (unreliable), so only use
+            # the ID that is authoritative for each kind.
+            id_types = ("tmdb",) if kind == "movie" else ("tvdb", "tmdb")
+            for id_type in id_types:
+                id_val = m.get(f"{id_type}Id")
+                if id_val:
+                    index["by_id"].setdefault((kind, id_type, str(id_val)), []).append(entry)
+
+    log.info("Maintainerr: indexed %d queued items", total)
+    return index
+
+
+def _find_maintainerr(card, ext_ids, index):
+    """Return the soonest Maintainerr deletion for a card, or None."""
+    hits = list(index["by_rating_key"].get(card.get("ratingKey") or "", []))
+    id_types = ("tmdb",) if card["type"] == "movie" else ("tvdb", "tmdb")
+    for id_type in id_types:
+        if ext_ids.get(id_type):
+            hits += index["by_id"].get((card["type"], id_type, str(ext_ids[id_type])), [])
+    if not hits:
+        return None
+    uniq = list({h["collectionId"]: h for h in hits}.values())
+    # Soonest deletion first; entries without a date last
+    uniq.sort(key=lambda h: h["deleteDate"] or "9999")
+    first = uniq[0]
+    return {
+        "collection": first["collection"],
+        "collectionId": first["collectionId"],
+        "scope": first["scope"],
+        "deleteDate": first["deleteDate"],
+        "collections": [h["collection"] for h in uniq],
+    }
+
+
 def _all_titles(item):
     """Primary, original and alternate titles of a Radarr/Sonarr item."""
     titles = [item.get("title", ""), item.get("originalTitle", "")]
@@ -557,7 +660,8 @@ def index():
     return render_template("index.html",
                            radarr_public_url=RADARR_PUBLIC_URL,
                            sonarr_public_url=SONARR_PUBLIC_URL,
-                           tautulli_public_url=TAUTULLI_PUBLIC_URL)
+                           tautulli_public_url=TAUTULLI_PUBLIC_URL,
+                           maintainerr_public_url=MAINTAINERR_PUBLIC_URL)
 
 
 def _apply_stats(card, stats, match_type):
@@ -578,6 +682,7 @@ def _build_cards():
     """Fetch all cards from Radarr/Sonarr, merge Tautulli stats. Returns list of card dicts."""
     cards = []
     taut = tautulli_build_index()
+    maint = maintainerr_build_index()
 
     try:
         movies = radarr_get_movies()
@@ -593,9 +698,12 @@ def _build_cards():
 
     manual_matches = _get_manual_matches()
     counts = {"auto": 0, "manual": 0, "unmatched": 0}
+    card_ids = {}
     for card in cards:
         ext_ids = card.pop("_extIds", {})
         titles = card.pop("_titles", []) or [card["title"]]
+        card["maintainerr"] = None
+        card_ids[id(card)] = ext_ids
 
         # Skip Tautulli matching for items with no files (not released yet)
         if not card.get("hasFile", True):
@@ -623,6 +731,13 @@ def _build_cards():
             counts["auto" if stats else "unmatched"] += 1
 
     log.info("Matching: %d auto, %d manual, %d unmatched", counts["auto"], counts["manual"], counts["unmatched"])
+
+    # Maintainerr runs after Tautulli so each card's Plex rating key is known.
+    if MAINTAINERR_URL:
+        for card in cards:
+            card["maintainerr"] = _find_maintainerr(card, card_ids[id(card)], maint)
+        log.info("Maintainerr: %d cards queued for deletion",
+                 sum(1 for c in cards if c["maintainerr"]))
 
     # For matched cards with a ratingKey but no play stats, ask Tautulli's history.
     # Cap to avoid overwhelming Tautulli and slowing down sync.

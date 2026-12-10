@@ -15,3 +15,7 @@ TAUTULLI_API_KEY = os.environ.get("TAUTULLI_API_KEY", "")
 RADARR_PUBLIC_URL = os.environ.get("RADARR_PUBLIC_URL", "").rstrip("/")
 SONARR_PUBLIC_URL = os.environ.get("SONARR_PUBLIC_URL", "").rstrip("/")
 TAUTULLI_PUBLIC_URL = os.environ.get("TAUTULLI_PUBLIC_URL", "").rstrip("/")
+
+# Optional: Maintainerr, to show which items are already queued for deletion
+MAINTAINERR_URL = os.environ.get("MAINTAINERR_URL", "").rstrip("/")
+MAINTAINERR_PUBLIC_URL = os.environ.get("MAINTAINERR_PUBLIC_URL", "").rstrip("/")

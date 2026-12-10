@@ -124,6 +124,7 @@
   const RADARR_PUBLIC_URL = {{ radarr_public_url | tojson }};
   const SONARR_PUBLIC_URL = {{ sonarr_public_url | tojson }};
   const TAUTULLI_PUBLIC_URL = {{ tautulli_public_url | tojson }};
+  const MAINTAINERR_PUBLIC_URL = {{ maintainerr_public_url | tojson }};
 
   const stack = document.getElementById("stack");
   const loading = document.getElementById("loading");
@@ -320,6 +321,21 @@
     updateMatchPanel(cards[currentIdx]);
   }
 
+  // "🗑 Leaving in 12 days" badge for items queued in a Maintainerr collection
+  function maintainerrBadge(m) {
+    let text = "🗑 In Maintainerr";
+    if (m.deleteDate) {
+      const days = Math.ceil((new Date(m.deleteDate) - new Date()) / 86400000);
+      if (!isNaN(days)) {
+        text = days <= 0 ? "🗑 Leaving today" : `🗑 Leaving in ${days} day${days !== 1 ? "s" : ""}`;
+      }
+    }
+    if (m.scope === "season" || m.scope === "episode") text += ` (${m.scope}s)`;
+    let tip = `Queued for deletion by Maintainerr: ${m.collections.join(", ")}`;
+    if (m.deleteDate) tip += ` • ${new Date(m.deleteDate).toLocaleDateString()}`;
+    return `<span class="maintainerr" title="${escapeAttr(tip)}">${escapeHTML(text)}</span>`;
+  }
+
   function buildCard(data, isTop) {
     const el = document.createElement("div");
     el.className = "card";
@@ -335,6 +351,7 @@
     if (data.rating) metaHTML += `<span>⭐ ${data.rating}</span>`;
     if (data.playCount > 0) metaHTML += `<span>▶ ${data.playCount} play${data.playCount !== 1 ? "s" : ""}</span>`;
     if (data.lastWatched) metaHTML += `<span>📅 ${escapeHTML(data.lastWatched)}</span>`;
+    if (data.maintainerr) metaHTML += maintainerrBadge(data.maintainerr);
     if (data.matched === "not_available") {
       metaHTML += `<span class="not-available" title="No files on disk yet">⏳ Not available yet</span>`;
     } else if (data.matched === false) {
@@ -363,6 +380,9 @@
     const arrPath = data.type === "movie" ? "movie" : "series";
     if (arrUrl && data.titleSlug) {
       linksHTML += `<a class="card-link" href="${escapeAttr(arrUrl)}/${arrPath}/${escapeAttr(data.titleSlug)}" target="_blank" rel="noopener" title="Open in ${arrLabel}">${arrLabel}</a>`;
+    }
+    if (MAINTAINERR_PUBLIC_URL && data.maintainerr) {
+      linksHTML += `<a class="card-link" href="${escapeAttr(MAINTAINERR_PUBLIC_URL)}/collections" target="_blank" rel="noopener" title="Open in Maintainerr">Maintainerr</a>`;
     }
     if (TAUTULLI_PUBLIC_URL && data.ratingKey) {
       linksHTML += `<a class="card-link" href="${escapeAttr(TAUTULLI_PUBLIC_URL)}/info?source=history&rating_key=${escapeAttr(data.ratingKey)}" target="_blank" rel="noopener" title="Open in Tautulli">Tautulli</a>`;
