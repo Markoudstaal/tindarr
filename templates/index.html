@@ -50,6 +50,12 @@
 <header>
   <h1>Tind<span>arr</span></h1>
   <div class="counter" id="counter"></div>
+  <div class="filters" id="filters" role="group" aria-label="Show in deck">
+    <button type="button" class="filter-chip" data-filter="radarr" aria-pressed="true" title="Show movies from Radarr">Radarr</button>
+    <button type="button" class="filter-chip" data-filter="sonarr" aria-pressed="true" title="Show series from Sonarr">Sonarr</button>
+    <button type="button" class="filter-chip" data-filter="watched" aria-pressed="true" title="Show titles that have been watched">Watched</button>
+    <button type="button" class="filter-chip" data-filter="requested" aria-pressed="true" title="Show titles requested in Seerr">Requested</button>
+  </div>
 </header>
 
 <div class="stack" id="stack">
@@ -183,7 +189,9 @@
   function showSpinner() { spinnerOverlay.classList.add("visible"); }
   function hideSpinner() { spinnerOverlay.classList.remove("visible"); }
 
-  let cards = [];      // data array
+  let allCards = [];   // everything the server sent, in shuffled order
+  let cards = [];      // the deck after filters are applied
+  let handled = new Set();  // "type:id" of cards kept/super liked/deleted this session
   let currentIdx = 0;
   let cardEls = [];    // rendered DOM elements (top 2)
   let busy = false;
@@ -194,9 +202,13 @@
   const sidebarBack = document.getElementById("sidebarBack");
 
   function updateCounter() {
-    const left = remainingCards - currentIdx;
+    const left = Math.max(cards.length - currentIdx, 0);
+    // Hidden = not yet handled and not in the deck (an undone card can be in
+    // the deck even if it fails the current filters)
+    const inDeck = new Set(cards.slice(currentIdx));
+    const hidden = allCards.filter(c => !handled.has(cardKey(c)) && !inDeck.has(c)).length;
     if (totalCards > 0) {
-      counter.textContent = `${left} of ${totalCards} remaining`;
+      counter.textContent = `${left} of ${totalCards} remaining` + (hidden ? ` \u2022 ${hidden} hidden by filters` : "");
     } else {
       counter.textContent = "";
     }
@@ -210,6 +222,54 @@
     toast.classList.add("show");
     toastTimer = setTimeout(() => toast.classList.remove("show"), 2500);
   }
+
+  // ── Filters ────────────────────────
+  // Each chip is "show this kind of title"; all on by default. Turning one
+  // off hides matching titles from the deck. Saved per browser.
+  const FILTER_KEY = "tindarr.filters";
+  const filterChips = {};
+  document.querySelectorAll("#filters .filter-chip").forEach(b => { filterChips[b.dataset.filter] = b; });
+  let filters = { radarr: true, sonarr: true, watched: true, requested: true };
+  try {
+    const saved = JSON.parse(localStorage.getItem(FILTER_KEY) || "{}");
+    for (const k of Object.keys(filters)) if (typeof saved[k] === "boolean") filters[k] = saved[k];
+  } catch {}
+
+  function cardKey(c) { return `${c.type}:${c.id}`; }
+
+  function passesFilters(c) {
+    if (!filters.radarr && c.type === "movie") return false;
+    if (!filters.sonarr && c.type === "series") return false;
+    if (!filters.watched && (c.playCount > 0 || c.lastWatched)) return false;
+    if (!filters.requested && c.seerr) return false;
+    return true;
+  }
+
+  function syncFilterChips() {
+    for (const [k, b] of Object.entries(filterChips)) b.setAttribute("aria-pressed", String(filters[k]));
+  }
+
+  // Rebuild the deck from everything not yet handled, keeping the current
+  // top card on top if it still passes.
+  function applyFilters() {
+    const top = cards[currentIdx];
+    cards = allCards.filter(c => !handled.has(cardKey(c)) && passesFilters(c));
+    if (top && cards.includes(top)) cards = [top, ...cards.filter(c => c !== top)];
+    currentIdx = 0;
+    updateCounter();
+    renderStack();
+  }
+
+  Object.entries(filterChips).forEach(([k, b]) => {
+    b.addEventListener("click", () => {
+      if (busy) return;
+      filters[k] = !filters[k];
+      try { localStorage.setItem(FILTER_KEY, JSON.stringify(filters)); } catch {}
+      syncFilterChips();
+      applyFilters();
+    });
+  });
+  syncFilterChips();
 
   // ── Fetch cards from backend ───────
   async function fetchCards() {
@@ -225,19 +285,20 @@
       }
       if (!res.ok) throw new Error(res.statusText);
       const payload = await res.json();
-      cards = payload.cards;
+      allCards = payload.cards;
+      handled = new Set();
       totalCards = payload.total;
       remainingCards = payload.remaining;
-      currentIdx = 0;
       actionHistory = [];
       sidebarBack.disabled = true;
+      // The Requested filter only makes sense when Seerr is configured
+      filterChips.requested.hidden = !allCards.some(c => c.seerr);
+      applyFilters();
       // Update library counts
       let mc = 0, sc = 0;
-      cards.forEach(c => c.type === "movie" ? mc++ : sc++);
+      allCards.forEach(c => c.type === "movie" ? mc++ : sc++);
       statMovies.textContent = mc;
       statSeries.textContent = sc;
-      updateCounter();
-      renderStack();
     } catch (e) {
       loading.textContent = "Could not load media. Check Radarr/Sonarr connection.";
     }
@@ -572,6 +633,7 @@
     }
 
     setTimeout(() => {
+      handled.add(cardKey(data));
       currentIdx++;
       updateCounter();
       renderStack();
@@ -650,7 +712,13 @@
         body: JSON.stringify({ type: prev.data.type, id: prev.data.id, action: prev.action }),
       });
       if (!res.ok) throw new Error();
-      currentIdx = prev.idx;
+      handled.delete(cardKey(prev.data));
+      if (currentIdx > 0 && cards[currentIdx - 1] === prev.data) {
+        currentIdx--;
+      } else {
+        // Deck was re-filtered since; put the card back on top
+        cards.splice(currentIdx, 0, prev.data);
+      }
       updateCounter();
       renderStack();
       const label = prev.action === "superlike" ? "super like" : "keep";

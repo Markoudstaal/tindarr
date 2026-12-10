@@ -250,6 +250,35 @@ header h1 span { color: var(--delete); }
   margin-top: .15rem;
 }
 
+/* ── Filters ───────────────────────── */
+.filters {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin-top: .5rem;
+}
+.filter-chip {
+  font: inherit;
+  font-size: .8rem;
+  padding: .2rem .75rem;
+  border-radius: 999px;
+  border: 1px solid #444;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  text-decoration: line-through;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.filter-chip[aria-pressed="true"] {
+  background: #2a3a2a;
+  border-color: var(--keep);
+  color: var(--text);
+  text-decoration: none;
+}
+.filter-chip:hover { border-color: var(--text); }
+.filter-chip:focus-visible { outline: 2px solid var(--keep); outline-offset: 2px; }
+
 /* ── Restart button ────────────────── */
 .btn-restart {
   margin-top: 1rem;
