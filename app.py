@@ -2,8 +2,11 @@ import os
 import random
 import re
 import sqlite3
+import logging
 import threading
 import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 import requests
 from datetime import datetime
 from flask import Flask, jsonify, render_template, request
@@ -12,6 +15,9 @@ from config import (RADARR_URL, RADARR_API_KEY, SONARR_URL, SONARR_API_KEY,
                     RADARR_PUBLIC_URL, SONARR_PUBLIC_URL, TAUTULLI_PUBLIC_URL)
 
 app = Flask(__name__)
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("tindarr")
 
 DB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 os.makedirs(DB_DIR, exist_ok=True)
@@ -159,191 +165,203 @@ def _poster_url(item, base_url):
 
 # ── Tautulli helpers ───────────────────────────────────────
 
+# Tautulli section_type -> our card type
+_SECTION_KINDS = {"movie": "movie", "show": "series"}
+
+# rating_key -> {"imdb": ..., "tmdb": ..., "tvdb": ...}. Rating keys are stable
+# for an item in Plex, so GUIDs only need fetching once per item.
+_guid_cache = {}
+_guid_cache_lock = threading.Lock()
+
+
+def _tautulli(cmd, timeout=30, **params):
+    """Call the Tautulli API and return its `data` payload (raises on failure)."""
+    resp = requests.get(
+        f"{TAUTULLI_URL}/api/v2",
+        params={"apikey": TAUTULLI_API_KEY, "cmd": cmd, **params},
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    body = resp.json().get("response", {})
+    if body.get("result") != "success":
+        raise RuntimeError(f"Tautulli {cmd} failed: {body.get('message')}")
+    return body.get("data")
+
+
 def _normalize_title(title):
-    """Normalize a title for fuzzy matching: lowercase, strip punctuation & articles."""
-    t = (title or "").lower().strip()
-    t = re.sub(r"\(\d{4}\)$", "", t).strip()
-    t = re.sub(r"^(the|a|an)\s+", "", t)
-    t = re.sub(r"[^a-z0-9 ]", "", t)
-    t = re.sub(r"\s+", " ", t).strip()
-    return t
+    """Normalize a title into a compact comparison key.
+
+    'The Lord of the Rings: The Fellowship of the Ring (2001)' -> 'lordoftheringsthefellowshipofthering'
+    'Amélie' -> 'amelie', 'Spider-Man' / 'Spiderman' -> 'spiderman', 'Law & Order' -> 'lawandorder'
+    """
+    t = unicodedata.normalize("NFKD", title or "")
+    t = "".join(c for c in t if not unicodedata.combining(c)).lower()
+    t = t.replace("&", " and ")
+    t = re.sub(r"['’`]", "", t)
+    t = re.sub(r"\s*\((?:19|20)\d{2}\)\s*$", "", t)  # trailing "(2019)"
+    t = re.sub(r"[^a-z0-9]+", " ", t).strip()
+    t = re.sub(r"^(the|a|an) ", "", t)
+    return t.replace(" ", "")
+
+
+def _year(value):
+    try:
+        return int(str(value).strip()[:4])
+    except (ValueError, TypeError):
+        return None
 
 
 def _extract_ids_from_guids(guids):
-    """Extract external IDs from Tautulli/Plex guids list.
-    Handles formats like:
-      'imdb://tt1234567', 'tmdb://12345', 'tvdb://12345',
-      'com.plexapp.agents.imdb://tt1234567?lang=en',
-      'com.plexapp.agents.thetvdb://12345/...'
+    """Extract external IDs from Tautulli/Plex guids.
+    Handles 'imdb://tt1234567', 'tmdb://12345', 'tvdb://12345',
+    'com.plexapp.agents.imdb://tt1234567?lang=en', 'com.plexapp.agents.thetvdb://12345/...'
     """
     ids = {}
-    for g in (guids if isinstance(guids, list) else []):
-        g = g if isinstance(g, str) else str(g.get("id", "") if isinstance(g, dict) else g)
-        g_lower = g.lower()
-        m = re.search(r"imdb://(tt\d+)", g_lower)
+    for g in (guids if isinstance(guids, list) else [guids]):
+        if isinstance(g, dict):
+            g = g.get("id", "")
+        g = str(g or "").lower()
+        m = re.search(r"imdb://(tt\d+)", g)
         if m:
             ids["imdb"] = m.group(1)
-        m = re.search(r"tmdb://(\d+)", g_lower)
+        m = re.search(r"(?:tmdb|themoviedb)://(\d+)", g)
         if m:
             ids["tmdb"] = m.group(1)
-        m = re.search(r"(?:tvdb|thetvdb)://(\d+)", g_lower)
+        m = re.search(r"(?:tvdb|thetvdb)://(\d+)", g)
         if m:
             ids["tvdb"] = m.group(1)
     return ids
 
 
-def tautulli_get_watch_stats():
-    """Fetch watch stats from Tautulli.
-    Returns (by_id, by_exact, by_normalized, by_title_year, by_rating_key) dicts.
-    """
-    if not TAUTULLI_API_KEY:
-        return {}, {}, {}, {}, {}
-
-    by_id = {}          # "imdb:tt1234567" or "tmdb:12345" or "tvdb:12345"
-    by_exact = {}       # exact lowercase title
-    by_normalized = {}  # normalized title
-    by_title_year = {}  # "normalized_title|year"
-    by_rating_key = {}  # rating_key string
+def _fetch_guids(rating_key):
+    with _guid_cache_lock:
+        if rating_key in _guid_cache:
+            return _guid_cache[rating_key]
     try:
-        libs_resp = requests.get(
-            f"{TAUTULLI_URL}/api/v2",
-            params={"apikey": TAUTULLI_API_KEY, "cmd": "get_libraries"},
-            timeout=15,
-        )
-        libs_resp.raise_for_status()
-        libraries = libs_resp.json().get("response", {}).get("data", [])
-
-        for lib in libraries:
-            section_id = lib.get("section_id")
-            section_type = lib.get("section_type")
-            if section_type not in ("movie", "show"):
-                continue
-
-            media_resp = requests.get(
-                f"{TAUTULLI_URL}/api/v2",
-                params={
-                    "apikey": TAUTULLI_API_KEY,
-                    "cmd": "get_library_media_info",
-                    "section_id": section_id,
-                    "length": 10000,
-                },
-                timeout=30,
-            )
-            media_resp.raise_for_status()
-            items = media_resp.json().get("response", {}).get("data", {}).get("data", [])
-
-            for item in items:
-                title = (item.get("title") or "").strip()
-                if not title:
-                    continue
-                play_count = int(item.get("play_count") or 0)
-                last_played = item.get("last_played") or ""
-                year = str(item.get("year", "")).strip()
-                last_played_str = ""
-                if last_played:
-                    try:
-                        last_played_str = datetime.fromtimestamp(
-                            int(last_played)
-                        ).strftime("%b %d, %Y")
-                    except (ValueError, TypeError, OSError):
-                        pass
-
-                entry = {
-                    "playCount": play_count,
-                    "lastWatched": last_played_str,
-                    "addedAt": item.get("added_at", ""),
-                    "tautulliTitle": title,
-                    "ratingKey": str(item.get("rating_key", "")),
-                }
-
-                # Try to extract external IDs from guid fields
-                guids = item.get("guids", [])
-                guid = item.get("guid", "")
-                all_guids = list(guids) if guids else []
-                if guid:
-                    all_guids.append(guid)
-                ext_ids = _extract_ids_from_guids(all_guids)
-                for id_type, id_val in ext_ids.items():
-                    by_id[f"{id_type}:{id_val}"] = entry
-
-                # Also fetch metadata per rating_key to get GUIDs (if guids empty)
-                rating_key = item.get("rating_key", "")
-                if rating_key and not ext_ids:
-                    try:
-                        meta_resp = requests.get(
-                            f"{TAUTULLI_URL}/api/v2",
-                            params={
-                                "apikey": TAUTULLI_API_KEY,
-                                "cmd": "get_metadata",
-                                "rating_key": rating_key,
-                            },
-                            timeout=10,
-                        )
-                        meta_resp.raise_for_status()
-                        meta = meta_resp.json().get("response", {}).get("data", {})
-                        meta_guids = meta.get("guids", [])
-                        meta_guid = meta.get("guid", "")
-                        all_meta_guids = list(meta_guids) if meta_guids else []
-                        if meta_guid:
-                            all_meta_guids.append(meta_guid)
-                        meta_ids = _extract_ids_from_guids(all_meta_guids)
-                        for id_type, id_val in meta_ids.items():
-                            by_id[f"{id_type}:{id_val}"] = entry
-                    except Exception:
-                        pass
-
-                rk = str(item.get("rating_key", ""))
-                if rk:
-                    by_rating_key[rk] = entry
-                by_exact[title.lower()] = entry
-                norm = _normalize_title(title)
-                if norm:
-                    by_normalized[norm] = entry
-                if norm and year:
-                    by_title_year[f"{norm}|{year}"] = entry
+        meta = _tautulli("get_metadata", timeout=15, rating_key=rating_key) or {}
     except Exception:
-        pass
+        return {}  # don't cache failures; retry next sync
+    ids = _extract_ids_from_guids((meta.get("guids") or []) + [meta.get("guid", "")])
+    with _guid_cache_lock:
+        _guid_cache[rating_key] = ids
+    return ids
 
-    return by_id, by_exact, by_normalized, by_title_year, by_rating_key
 
+def tautulli_build_index():
+    """Load every movie/show from Tautulli and index it for matching.
 
-def _find_watch_stats(title, year, ext_ids, by_id, by_exact, by_normalized, by_title_year):
-    """Try multiple strategies to match to Tautulli watch stats.
-    ext_ids is a dict like {"imdb": "tt123", "tmdb": "456", "tvdb": "789"} from Radarr/Sonarr.
+    Returns {"by_id": {(kind, id_type, id): [entry]},
+             "by_title": {(kind, norm_title): [entry]},
+             "by_rating_key": {rating_key: entry}}
     """
-    # 1. Match by external ID (most reliable)
-    for id_type in ("imdb", "tmdb", "tvdb"):
-        id_val = ext_ids.get(id_type)
+    index = {"by_id": {}, "by_title": {}, "by_rating_key": {}}
+    if not TAUTULLI_API_KEY:
+        return index
+    try:
+        libraries = _tautulli("get_libraries", timeout=15) or []
+    except Exception as e:
+        log.warning("Tautulli: could not list libraries: %s", e)
+        return index
+
+    entries = []
+    for lib in libraries:
+        kind = _SECTION_KINDS.get(lib.get("section_type"))
+        if not kind:
+            continue
+        try:
+            # refresh=true: Tautulli otherwise serves a cached list whose
+            # rating keys go stale whenever Plex re-creates items.
+            data = _tautulli(
+                "get_library_media_info", timeout=120,
+                section_id=lib.get("section_id"), length=100000, refresh="true",
+            ) or {}
+        except Exception as e:
+            log.warning("Tautulli: library %s failed: %s", lib.get("section_name"), e)
+            continue
+        for item in data.get("data", []) or []:
+            title = (item.get("title") or "").strip()
+            rk = str(item.get("rating_key") or "")
+            if not title or not rk:
+                continue
+            entries.append({
+                "kind": kind,
+                "title": title,
+                "year": _year(item.get("year")),
+                "ratingKey": rk,
+                "playCount": int(item.get("play_count") or 0),
+                "lastPlayed": int(item.get("last_played") or 0),
+                "addedAt": item.get("added_at", ""),
+            })
+
+    # Library listings carry no GUIDs; fetch them per item in parallel (cached).
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for entry, ids in zip(entries, pool.map(lambda e: _fetch_guids(e["ratingKey"]), entries)):
+            entry["ids"] = ids
+
+    for e in entries:
+        index["by_rating_key"][e["ratingKey"]] = e
+        for id_type, id_val in e["ids"].items():
+            index["by_id"].setdefault((e["kind"], id_type, id_val), []).append(e)
+        norm = _normalize_title(e["title"])
+        if norm:
+            index["by_title"].setdefault((e["kind"], norm), []).append(e)
+
+    log.info("Tautulli: indexed %d items (%d with external IDs)",
+             len(entries), sum(1 for e in entries if e["ids"]))
+    return index
+
+
+def _merge_entries(entries):
+    """Combine Plex items that are the same title (e.g. in two libraries)."""
+    uniq = list({e["ratingKey"]: e for e in entries}.values())
+    best = max(uniq, key=lambda e: (e["playCount"], e["lastPlayed"]))
+    last = max(e["lastPlayed"] for e in uniq)
+    added = [int(e["addedAt"]) for e in uniq if str(e["addedAt"]).isdigit()]
+    return {
+        "tautulliTitle": best["title"],
+        "ratingKey": best["ratingKey"],
+        "playCount": sum(e["playCount"] for e in uniq),
+        "lastWatched": datetime.fromtimestamp(last).strftime("%b %d, %Y") if last else "",
+        "addedAt": str(min(added)) if added else "",
+    }
+
+
+def _find_watch_stats(kind, titles, year, ext_ids, index):
+    """Match a Radarr/Sonarr item to Tautulli. Returns merged stats or {}.
+
+    1. External ID (tvdb/tmdb/imdb), scoped to the same media kind.
+    2. Normalized title (incl. alternate titles) with year within ±1.
+    3. Normalized title alone, only if it is unambiguous and the years
+       don't contradict each other (avoids matching remakes).
+    """
+    for id_type in ("tvdb", "tmdb", "imdb"):
+        id_val = str(ext_ids.get(id_type) or "").strip()
         if id_val:
-            stats = by_id.get(f"{id_type}:{id_val}")
-            if stats:
-                return stats
+            hits = index["by_id"].get((kind, id_type, id_val))
+            if hits:
+                return _merge_entries(hits)
 
-    # 2. Exact lowercase title match
-    stats = by_exact.get(title.lower())
-    if stats:
-        return stats
+    cands = {}
+    for t in titles:
+        norm = _normalize_title(t)
+        for e in index["by_title"].get((kind, norm), []) if norm else []:
+            cands[e["ratingKey"]] = e
+    if not cands:
+        return {}
+    cands = list(cands.values())
+    year = _year(year)
 
-    # 3. Normalized title + year
-    norm = _normalize_title(title)
-    year_str = str(year).strip() if year else ""
-    if norm and year_str:
-        stats = by_title_year.get(f"{norm}|{year_str}")
-        if stats:
-            return stats
+    if year:
+        exact = [e for e in cands if e["year"] == year]
+        if exact:
+            return _merge_entries(exact)
+        near = [e for e in cands if e["year"] and abs(e["year"] - year) <= 1]
+        if near:
+            return _merge_entries(near)
+        cands = [e for e in cands if not e["year"]]
 
-    # 4. Normalized title only
-    if norm:
-        stats = by_normalized.get(norm)
-        if stats:
-            return stats
-
-    # 5. Substring match: check if normalized title is contained in a Tautulli title or vice versa
-    if norm:
-        for taut_norm, entry in by_normalized.items():
-            if norm in taut_norm or taut_norm in norm:
-                return entry
-
+    if len(cands) == 1:
+        return _merge_entries(cands)
     return {}
 
 
@@ -476,6 +494,13 @@ def _fetch_stats_by_rating_key(rating_key):
     return {}
 
 
+def _all_titles(item):
+    """Primary, original and alternate titles of a Radarr/Sonarr item."""
+    titles = [item.get("title", ""), item.get("originalTitle", "")]
+    titles += [a.get("title", "") for a in item.get("alternateTitles") or []]
+    return [t for t in dict.fromkeys(titles) if t]
+
+
 def _format_movie(m):
     size_bytes = m.get("sizeOnDisk") or (m.get("movieFile") or {}).get("size", 0)
     added = m.get("added", "")
@@ -495,6 +520,7 @@ def _format_movie(m):
             "imdb": m.get("imdbId", ""),
             "tmdb": str(m.get("tmdbId", "")) if m.get("tmdbId") else "",
         },
+        "_titles": _all_titles(m),
     }
 
 
@@ -518,7 +544,9 @@ def _format_series(s):
         "_extIds": {
             "imdb": s.get("imdbId", ""),
             "tvdb": str(s.get("tvdbId", "")) if s.get("tvdbId") else "",
+            "tmdb": str(s.get("tmdbId", "")) if s.get("tmdbId") else "",
         },
+        "_titles": _all_titles(s),
     }
 
 
@@ -532,27 +560,42 @@ def index():
                            tautulli_public_url=TAUTULLI_PUBLIC_URL)
 
 
+def _apply_stats(card, stats, match_type):
+    card["matched"] = bool(stats) or match_type == "manual"
+    card["matchType"] = match_type if card["matched"] else ""
+    card["tautulliTitle"] = stats.get("tautulliTitle", "")
+    card["playCount"] = stats.get("playCount", 0)
+    card["lastWatched"] = stats.get("lastWatched", "")
+    card["ratingKey"] = stats.get("ratingKey", "")
+    if str(stats.get("addedAt", "")).isdigit():
+        try:
+            card["addedAt"] = datetime.fromtimestamp(int(stats["addedAt"])).isoformat()
+        except (ValueError, OSError):
+            pass
+
+
 def _build_cards():
     """Fetch all cards from Radarr/Sonarr, merge Tautulli stats. Returns list of card dicts."""
     cards = []
-    by_id, by_exact, by_normalized, by_title_year, by_rating_key = tautulli_get_watch_stats()
+    taut = tautulli_build_index()
 
     try:
         movies = radarr_get_movies()
         cards.extend(_format_movie(m) for m in movies)
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning("Radarr fetch failed: %s", e)
 
     try:
         series = sonarr_get_series()
         cards.extend(_format_series(s) for s in series)
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning("Sonarr fetch failed: %s", e)
 
     manual_matches = _get_manual_matches()
-    unmatched = []
+    counts = {"auto": 0, "manual": 0, "unmatched": 0}
     for card in cards:
         ext_ids = card.pop("_extIds", {})
+        titles = card.pop("_titles", []) or [card["title"]]
 
         # Skip Tautulli matching for items with no files (not released yet)
         if not card.get("hasFile", True):
@@ -564,77 +607,24 @@ def _build_cards():
 
         mm = manual_matches.get((card["type"], card["id"]))
         if mm:
-            mm_title = mm["title"]
-            mm_rk = mm["ratingKey"]
-            stats = {}
-            # 1. Try rating_key in bulk data
-            if mm_rk:
-                stats = by_rating_key.get(mm_rk, {})
-            # 2. Fall back to title-based lookups
-            if not stats.get("playCount"):
-                stats = (by_exact.get(mm_title.lower())
-                         or by_normalized.get(_normalize_title(mm_title))
-                         or {})
-            # Always mark as matched when there's a manual match
-            card["matched"] = True
-            card["matchType"] = "manual"
-            card["tautulliTitle"] = mm_title
-            card["playCount"] = stats.get("playCount", 0)
-            card["lastWatched"] = stats.get("lastWatched", "")
-            card["ratingKey"] = mm_rk or stats.get("ratingKey", "")
-            tautulli_added = stats.get("addedAt", "")
-            if tautulli_added:
-                try:
-                    card["addedAt"] = datetime.fromtimestamp(
-                        int(tautulli_added)
-                    ).isoformat()
-                except (ValueError, TypeError, OSError):
-                    pass
-        else:
-            stats = _find_watch_stats(
-                card["title"], card.get("year", ""), ext_ids,
-                by_id, by_exact, by_normalized, by_title_year,
-            )
-            if stats:
-                card["matched"] = True
-                card["matchType"] = "auto"
-                card["tautulliTitle"] = stats.get("tautulliTitle", "")
-                card["playCount"] = stats.get("playCount", 0)
-                card["lastWatched"] = stats.get("lastWatched", "")
-                card["ratingKey"] = stats.get("ratingKey", "")
-                tautulli_added = stats.get("addedAt", "")
-                if tautulli_added:
-                    try:
-                        card["addedAt"] = datetime.fromtimestamp(
-                            int(tautulli_added)
-                        ).isoformat()
-                    except (ValueError, TypeError, OSError):
-                        pass
+            entry = taut["by_rating_key"].get(mm["ratingKey"]) if mm["ratingKey"] else None
+            if entry:
+                stats = _merge_entries([entry])
             else:
-                unmatched.append(card)
+                # Stored rating key is gone/stale; re-resolve by the saved title.
+                stats = _find_watch_stats(card["type"], [mm["title"]], None, {}, taut)
+            _apply_stats(card, stats, "manual")
+            card["tautulliTitle"] = mm["title"]
+            card["ratingKey"] = stats.get("ratingKey") or mm["ratingKey"]
+            counts["manual"] += 1
+        else:
+            stats = _find_watch_stats(card["type"], titles, card.get("year"), ext_ids, taut)
+            _apply_stats(card, stats, "auto")
+            counts["auto" if stats else "unmatched"] += 1
 
-    for card in unmatched[:10]:
-        stats = _search_tautulli(card["title"])
-        card["matched"] = bool(stats)
-        card["matchType"] = "auto" if stats else ""
-        card["tautulliTitle"] = stats.get("tautulliTitle", "") if stats else ""
-        card["playCount"] = stats.get("playCount", 0)
-        card["lastWatched"] = stats.get("lastWatched", "")
-        card["ratingKey"] = stats.get("ratingKey", "")
-        tautulli_added = stats.get("addedAt", "")
-        if tautulli_added:
-            try:
-                card["addedAt"] = datetime.fromtimestamp(
-                    int(tautulli_added)
-                ).isoformat()
-            except (ValueError, TypeError, OSError):
-                pass
+    log.info("Matching: %d auto, %d manual, %d unmatched", counts["auto"], counts["manual"], counts["unmatched"])
 
-    # Mark remaining unmatched cards that didn't go through fallback search
-    for card in unmatched[10:]:
-        card["matched"] = False
-
-    # For matched cards with a ratingKey but no play stats, ask Tautulli directly.
+    # For matched cards with a ratingKey but no play stats, ask Tautulli's history.
     # Cap to avoid overwhelming Tautulli and slowing down sync.
     zero_play_cards = [c for c in cards if c.get("ratingKey") and not c.get("playCount")]
     for card in zero_play_cards[:25]:
