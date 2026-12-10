@@ -17,5 +17,8 @@ services:
       - TAUTULLI_PUBLIC_URL=${TAUTULLI_PUBLIC_URL}
       - MAINTAINERR_URL=${MAINTAINERR_URL:-}
       - MAINTAINERR_PUBLIC_URL=${MAINTAINERR_PUBLIC_URL:-}
+      - SEERR_URL=${SEERR_URL:-}
+      - SEERR_API_KEY=${SEERR_API_KEY:-}
+      - SEERR_PUBLIC_URL=${SEERR_PUBLIC_URL:-}
     volumes:
       - ./data:/app/data

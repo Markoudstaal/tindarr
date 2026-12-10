@@ -125,6 +125,7 @@
   const SONARR_PUBLIC_URL = {{ sonarr_public_url | tojson }};
   const TAUTULLI_PUBLIC_URL = {{ tautulli_public_url | tojson }};
   const MAINTAINERR_PUBLIC_URL = {{ maintainerr_public_url | tojson }};
+  const SEERR_PUBLIC_URL = {{ seerr_public_url | tojson }};
 
   const stack = document.getElementById("stack");
   const loading = document.getElementById("loading");
@@ -321,6 +322,15 @@
     updateMatchPanel(cards[currentIdx]);
   }
 
+  // "🙋 Requested by Alice, Bob" badge from Seerr
+  function seerrBadge(s) {
+    let text = `🙋 ${s.users.join(", ")}`;
+    if (s.pending) text += " (pending)";
+    let tip = `Requested in Seerr by ${s.users.join(", ")}`;
+    if (s.requestedAt) tip += ` • first on ${new Date(s.requestedAt).toLocaleDateString()}`;
+    return `<span class="seerr" title="${escapeAttr(tip)}">${escapeHTML(text)}</span>`;
+  }
+
   // "🗑 Leaving in 12 days" badge for items queued in a Maintainerr collection
   function maintainerrBadge(m) {
     let text = "🗑 In Maintainerr";
@@ -351,6 +361,7 @@
     if (data.rating) metaHTML += `<span>⭐ ${data.rating}</span>`;
     if (data.playCount > 0) metaHTML += `<span>▶ ${data.playCount} play${data.playCount !== 1 ? "s" : ""}</span>`;
     if (data.lastWatched) metaHTML += `<span>📅 ${escapeHTML(data.lastWatched)}</span>`;
+    if (data.seerr) metaHTML += seerrBadge(data.seerr);
     if (data.maintainerr) metaHTML += maintainerrBadge(data.maintainerr);
     if (data.matched === "not_available") {
       metaHTML += `<span class="not-available" title="No files on disk yet">⏳ Not available yet</span>`;
@@ -380,6 +391,9 @@
     const arrPath = data.type === "movie" ? "movie" : "series";
     if (arrUrl && data.titleSlug) {
       linksHTML += `<a class="card-link" href="${escapeAttr(arrUrl)}/${arrPath}/${escapeAttr(data.titleSlug)}" target="_blank" rel="noopener" title="Open in ${arrLabel}">${arrLabel}</a>`;
+    }
+    if (SEERR_PUBLIC_URL && data.seerr && data.seerr.path) {
+      linksHTML += `<a class="card-link" href="${escapeAttr(SEERR_PUBLIC_URL)}/${escapeAttr(data.seerr.path)}" target="_blank" rel="noopener" title="Open in Seerr">Seerr</a>`;
     }
     if (MAINTAINERR_PUBLIC_URL && data.maintainerr) {
       linksHTML += `<a class="card-link" href="${escapeAttr(MAINTAINERR_PUBLIC_URL)}/collections" target="_blank" rel="noopener" title="Open in Maintainerr">Maintainerr</a>`;

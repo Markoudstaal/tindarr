@@ -333,6 +333,10 @@ header h1 span { color: var(--delete); }
   color: #ff9800;
   font-weight: 600;
 }
+.card .meta .seerr {
+  color: #b39ddb;
+  font-weight: 600;
+}
 .card .meta .maintainerr {
   color: #ffb74d;
   font-weight: 600;

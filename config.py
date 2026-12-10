@@ -19,3 +19,8 @@ TAUTULLI_PUBLIC_URL = os.environ.get("TAUTULLI_PUBLIC_URL", "").rstrip("/")
 # Optional: Maintainerr, to show which items are already queued for deletion
 MAINTAINERR_URL = os.environ.get("MAINTAINERR_URL", "").rstrip("/")
 MAINTAINERR_PUBLIC_URL = os.environ.get("MAINTAINERR_PUBLIC_URL", "").rstrip("/")
+
+# Optional: Seerr (or Overseerr/Jellyseerr), to show who requested each title
+SEERR_URL = os.environ.get("SEERR_URL", "").rstrip("/")
+SEERR_API_KEY = os.environ.get("SEERR_API_KEY", "")
+SEERR_PUBLIC_URL = os.environ.get("SEERR_PUBLIC_URL", "").rstrip("/")

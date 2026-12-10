@@ -14,7 +14,8 @@ from flask import Flask, jsonify, render_template, request
 from config import (RADARR_URL, RADARR_API_KEY, SONARR_URL, SONARR_API_KEY,
                     TAUTULLI_URL, TAUTULLI_API_KEY,
                     RADARR_PUBLIC_URL, SONARR_PUBLIC_URL, TAUTULLI_PUBLIC_URL,
-                    MAINTAINERR_URL, MAINTAINERR_PUBLIC_URL)
+                    MAINTAINERR_URL, MAINTAINERR_PUBLIC_URL,
+                    SEERR_URL, SEERR_API_KEY, SEERR_PUBLIC_URL)
 
 app = Flask(__name__)
 
@@ -597,6 +598,92 @@ def _find_maintainerr(card, ext_ids, index):
     }
 
 
+# ── Seerr helpers ───────────────────────────────────────────
+
+# Seerr MediaRequestStatus: 1 pending, 2 approved, 3 declined, 4 failed, 5 completed
+_SEERR_DECLINED = 3
+_SEERR_PENDING = 1
+
+
+def _seerr_user_name(user):
+    user = user or {}
+    return (user.get("displayName") or user.get("username") or user.get("plexUsername")
+            or user.get("jellyfinUsername") or f"User #{user.get('id', '?')}")
+
+
+def seerr_build_index():
+    """Load all Seerr requests (except declined ones).
+
+    Returns {(kind, id_type, id): [entry]} where
+    entry = {"user", "createdAt", "pending", "tmdbId", "mediaType"}.
+    """
+    index = {}
+    if not (SEERR_URL and SEERR_API_KEY):
+        return index
+    page_size, skip, total = 100, 0, 0
+    while True:
+        try:
+            resp = requests.get(
+                f"{SEERR_URL}/api/v1/request",
+                headers=_headers(SEERR_API_KEY),
+                params={"take": page_size, "skip": skip, "filter": "all", "sort": "added"},
+                timeout=30,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as e:
+            log.warning("Seerr: could not list requests: %s", e)
+            return index
+        results = data.get("results") or []
+        for r in results:
+            if r.get("status") == _SEERR_DECLINED:
+                continue
+            media = r.get("media") or {}
+            kind = {"movie": "movie", "tv": "series"}.get(media.get("mediaType") or r.get("type"))
+            if not kind:
+                continue
+            entry = {
+                "user": _seerr_user_name(r.get("requestedBy")),
+                "createdAt": r.get("createdAt") or "",
+                "pending": r.get("status") == _SEERR_PENDING,
+                "tmdbId": media.get("tmdbId"),
+                "mediaType": media.get("mediaType") or r.get("type"),
+            }
+            total += 1
+            id_types = ("tmdb", "imdb") if kind == "movie" else ("tvdb", "tmdb", "imdb")
+            for id_type in id_types:
+                id_val = media.get(f"{id_type}Id")
+                if id_val:
+                    index.setdefault((kind, id_type, str(id_val)), []).append(entry)
+        skip += page_size
+        if len(results) < page_size or skip >= (data.get("pageInfo") or {}).get("results", 0):
+            break
+    log.info("Seerr: indexed %d requests", total)
+    return index
+
+
+def _find_seerr(card, ext_ids, index):
+    """Return who requested a card's title (earliest request first), or None."""
+    id_types = ("tmdb", "imdb") if card["type"] == "movie" else ("tvdb", "tmdb", "imdb")
+    hits = []
+    for id_type in id_types:
+        if ext_ids.get(id_type):
+            hits = index.get((card["type"], id_type, str(ext_ids[id_type])), [])
+            if hits:
+                break
+    if not hits:
+        return None
+    hits = sorted(hits, key=lambda h: h["createdAt"])
+    users = list(dict.fromkeys(h["user"] for h in hits))
+    first = hits[0]
+    return {
+        "users": users,
+        "requestedAt": first["createdAt"],
+        "pending": all(h["pending"] for h in hits),
+        "path": f'{first["mediaType"]}/{first["tmdbId"]}' if first["tmdbId"] else "",
+    }
+
+
 def _all_titles(item):
     """Primary, original and alternate titles of a Radarr/Sonarr item."""
     titles = [item.get("title", ""), item.get("originalTitle", "")]
@@ -661,7 +748,8 @@ def index():
                            radarr_public_url=RADARR_PUBLIC_URL,
                            sonarr_public_url=SONARR_PUBLIC_URL,
                            tautulli_public_url=TAUTULLI_PUBLIC_URL,
-                           maintainerr_public_url=MAINTAINERR_PUBLIC_URL)
+                           maintainerr_public_url=MAINTAINERR_PUBLIC_URL,
+                           seerr_public_url=SEERR_PUBLIC_URL)
 
 
 def _apply_stats(card, stats, match_type):
@@ -683,6 +771,7 @@ def _build_cards():
     cards = []
     taut = tautulli_build_index()
     maint = maintainerr_build_index()
+    seerr = seerr_build_index()
 
     try:
         movies = radarr_get_movies()
@@ -704,6 +793,7 @@ def _build_cards():
         titles = card.pop("_titles", []) or [card["title"]]
         card["maintainerr"] = None
         card_ids[id(card)] = ext_ids
+        card["seerr"] = _find_seerr(card, ext_ids, seerr) if seerr else None
 
         # Skip Tautulli matching for items with no files (not released yet)
         if not card.get("hasFile", True):
